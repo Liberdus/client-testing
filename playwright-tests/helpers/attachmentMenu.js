@@ -1,9 +1,9 @@
 const { expect } = require('@playwright/test');
 
 class AttachmentMenu {
-  static attachmentRow(page, direction, fileName) {
+  static attachmentRow(chatModal, direction, fileName) {
     const encodedName = encodeURIComponent(fileName);
-    return page.locator(`#chatModal .message.${direction} .attachment-row[data-name="${encodedName}"]`);
+    return chatModal.locator(`.message.${direction} .attachment-row[data-name="${encodedName}"]`);
   }
 
   static async open(attachmentRow, action) {
