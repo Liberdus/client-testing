@@ -23,127 +23,181 @@ on:
         default: "4"
         type: string
 
+
 jobs:
   e2e:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 15
+    permissions:
+      contents: read
     defaults:
       run:
         shell: bash
         working-directory: playwright-tests
     env:
       CI: "true"
-
+      PLAYWRIGHT_JSON_OUTPUT_FILE: ${{ runner.temp }}/devnet-diagnostics/report.json
+      DIAGNOSTICS_DIR: ${{ runner.temp }}/devnet-diagnostics
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Node
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
         with:
           node-version: 20
           cache: npm
           cache-dependency-path: playwright-tests/package-lock.json
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Cache Playwright browsers
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/ms-playwright
-          key: ${{ runner.os }}-playwright-${{ inputs.browser }}-${{ hashFiles('playwright-tests/package-lock.json') }}
-          restore-keys: |
-            ${{ runner.os }}-playwright-${{ inputs.browser }}-
-            ${{ runner.os }}-playwright-
-
-      - name: Install Playwright browser
-        run: npx playwright install ${{ inputs.browser }}
-
-      - name: Show configured target
+      - name: Install Playwright and Chromium
         run: |
-          echo "Playwright baseURL is configured in playwright.config.ts"
-          echo "Current baseURL line:"
-          grep -n "baseURL:" playwright.config.ts
-
-      - name: Run Playwright tests
-        run: npx playwright test --project=${{ inputs.browser }} ${{ inputs.test_path }} --workers=${{ inputs.workers }} --reporter=github,html
-
-      - name: Upload Playwright HTML report
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: playwright-report-${{ github.run_id }}
-          path: playwright-tests/playwright-report/
-          if-no-files-found: warn
-          retention-days: 14
-
-      - name: Upload Playwright raw results
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: playwright-test-results-${{ github.run_id }}
-          path: playwright-tests/test-results/
-          if-no-files-found: warn
-          retention-days: 14
-
-      - name: Prepare latest report for GitHub Pages
-        if: always()
-        working-directory: .
+          npm ci
+          npx playwright install chromium
+      - name: Reproduce attachment and call invite flakes on Devnet
         run: |
-          set -euo pipefail
-          SITE_DIR=".pages-site"
-          REPORT_DIR="playwright-tests/playwright-report"
-
-          rm -rf "$SITE_DIR"
-          mkdir -p "$SITE_DIR"
-
-          if [ -d "$REPORT_DIR" ]; then
-            cp -a "$REPORT_DIR/." "$SITE_DIR/"
-          else
-            mkdir -p "$SITE_DIR"
-            printf '%s\n' \
-              '<!doctype html>' \
-              '<html>' \
-              '<head><meta charset="utf-8"><title>Playwright report unavailable</title></head>' \
-              '<body>' \
-              '<h1>Playwright report unavailable</h1>' \
-              '<p>No HTML report was generated for this run.</p>' \
-              '</body>' \
-              '</html>' > "$SITE_DIR/index.html"
-          fi
-
-      - name: Upload report artifact for GitHub Pages
-        if: always()
-        uses: actions/upload-pages-artifact@v3
-        with:
-          path: .pages-site
-
-      - name: Job summary
+          mkdir -p "$DIAGNOSTICS_DIR"
+          npx playwright test tests/attachments.e2e.test.js tests/videoCall.e2e.test.js \
+            --project=chromium \
+            --grep 'should verify recipient receives message and attachment and can download it|recipient invites two others' \
+            --workers=4 --repeat-each=3 --retries=0 --trace=on --reporter=json \
+            --output "$DIAGNOSTICS_DIR/traces" > "$DIAGNOSTICS_DIR/playwright.log" 2>&1
+      - name: Summarize diagnostic results
         if: always()
         run: |
-          {
-            echo "## Manual E2E run complete"
-            echo ""
-            echo "- Browser: \`${{ inputs.browser }}\`"
-            echo "- Test path: \`${{ inputs.test_path }}\`"
-            echo "- Workers: \`${{ inputs.workers }}\`"
-            echo "- Target site: \`https://app-dev.liberdus.com/\` (from Playwright config)"
-            echo "- Artifacts uploaded: HTML report zip and raw test results."
-            echo "- GitHub Pages hosts only the latest HTML report."
-          } >> "$GITHUB_STEP_SUMMARY"
-
-  deploy-report:
-    if: always()
-    needs: e2e
-    runs-on: ubuntu-latest
-    permissions:
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
-      - name: Deploy report to GitHub Pages
-        id: deployment
-        uses: actions/deploy-pages@v4
+          python3 - "$PLAYWRIGHT_JSON_OUTPUT_FILE" "$DIAGNOSTICS_DIR/traces" <<'PYTHON'
+          import argparse
+          import json
+          import re
+          from collections import Counter
+          from pathlib import Path
+          from urllib.parse import urlsplit
+          from zipfile import BadZipFile, ZipFile
+          
+          ENDPOINTS = {
+              'inject': r'/inject/?$', 'receipt': r'/(?:messages/tx|receipts?|transactions?)/[^/]+/?$',
+              'chat list': r'/account/[^/]+/chats/[^/]+/?$', 'toll': r'/messages/[^/]+/toll/?$',
+              'messages': r'/messages/[^/]+/[^/]+/?$', 'balance': r'/account/[^/]+/balance/?$',
+              'account': r'/account/[^/]+/?$', 'upload': r'/upload/?$',
+          }
+          CATEGORIES = (
+              ('invite message absent', ('join video call', 'call-message-text')),
+              ('sender chat-list entry absent', ('.chat-name',)),
+              ('active chat readiness', ('#chatmodal.active', '#newchatmodal.active')),
+              ('recipient lookup', ('#chatrecipienterror',)),
+              ('attachment preview', ('#attachmentpreview',)),
+              ('attachment download', ('event "download"', "event 'download'")),
+              ('invite send feedback', ('invite sent', 'invite not sent')),
+              ('test deadline', ('test timeout', 'timed out')),
+          )
+          OFFLINE_CLUES = {
+              'querynetwork: not online': 'blocked query while offline',
+              'getnetworkparams: received null or undefined': 'missing network params',
+              'getnetworkparams: error fetching network account data': 'network params request error',
+              'getnetworkparams: network id mismatch': 'network ID mismatch',
+              'not online. not updating wallet balances': 'skipped balance while offline',
+              'failed to update wallet balances:': 'balance refresh failed',
+          }
+          STATUSES = {'passed', 'failed', 'timedOut', 'skipped', 'interrupted', 'expected', 'unexpected', 'flaky'}
+          
+          
+          def tests(suite):
+              for spec in suite.get('specs', []):
+                  title = spec.get('title', '')
+                  label = ('attachment recipient' if 'recipient receives message and attachment' in title
+                           else 'video invite' if title.startswith('invite flow:') else 'other test')
+                  for test in spec.get('tests', []):
+                      yield label, test
+              for child in suite.get('suites', []):
+                  yield from tests(child)
+          
+          
+          def trace_summary(path):
+              network, clues = Counter(), Counter()
+              with ZipFile(path) as archive:
+                  for name in archive.namelist():
+                      if not name.endswith(('.network', '.trace')) or name == 'test.trace':
+                          continue
+                      for line in archive.open(name):
+                          event = json.loads(line)
+                          if event.get('type') == 'console':
+                              message = event.get('text', '').lower()
+                              for marker, label in OFFLINE_CLUES.items():
+                                  if marker in message:
+                                      clues[label] += 1
+                          if event.get('type') != 'resource-snapshot':
+                              continue
+                          resource = event.get('snapshot', {})
+                          request, response = resource.get('request', {}), resource.get('response', {})
+                          path = urlsplit(request.get('url', '')).path
+                          endpoint = next((label for label, pattern in ENDPOINTS.items() if re.search(pattern, path)), None)
+                          if endpoint is None or request.get('method') == 'OPTIONS':
+                              continue
+                          status = response.get('status')
+                          result = str(status) if type(status) is int and 100 <= status <= 599 else 'no HTTP response'
+                          if endpoint == 'inject':
+                              outcome = None
+                              body = response.get('content', {}).get('_file')
+                              if isinstance(body, str):
+                                  body = body.removeprefix('resources/')
+                              if type(body) is str and re.fullmatch(r'[\w.-]{1,128}', body):
+                                  try:
+                                      payload = json.loads(archive.read('resources/' + body))
+                                      data = payload.get('result') if isinstance(payload, dict) else None
+                                      outcome = data.get('success') if isinstance(data, dict) else None
+                                      if outcome is None and isinstance(payload, dict):
+                                          outcome = payload.get('success')
+                                  except (KeyError, ValueError):
+                                      pass
+                              result += ', accepted' if outcome is True else ', rejected' if outcome is False else ', acceptance unknown'
+                          network[(endpoint, result)] += 1
+              print('    requests: ' + ('; '.join(f'{key} {status} ×{count}' for (key, status), count in sorted(network.items())) or 'none captured'))
+              print('    client signals: ' + ('; '.join(f'{key} ×{count}' for key, count in sorted(clues.items())) or 'none captured'))
+          
+          
+          def report_attempt(result, root, index):
+              status = result.get('status')
+              duration = result.get('duration')
+              seconds = f' in {duration / 1000:.2f}s' if type(duration) in (int, float) else ''
+              print(f'  attempt {index}: {status if status in STATUSES else "unknown"}{seconds}')
+              errors = result.get('errors') or ([result['error']] if result.get('error') else [])
+              if errors:
+                  error = errors[0].get('message', '').lower()
+                  category = next((label for label, patterns in CATEGORIES if any(p in error for p in patterns)), 'other assertion or operation')
+                  print(f'    first failure: {category}')
+              attachments = [Path(item['path']) for item in result.get('attachments', []) if item.get('name') == 'trace' and item.get('path')]
+              candidates = [location.resolve() for file in attachments for location in (root / file, root / file.parent.name / file.name)]
+              trace = next((file for file in candidates if file.is_relative_to(root) and file.is_file()), None)
+              try:
+                  if trace:
+                      trace_summary(trace)
+                  else:
+                      print('    trace unavailable')
+              except (OSError, BadZipFile, ValueError, TypeError):
+                  print('    trace could not be read')
+          
+          
+          parser = argparse.ArgumentParser(description=__doc__)
+          parser.add_argument('report', type=Path)
+          parser.add_argument('output_dir', type=Path)
+          args = parser.parse_args()
+          try:
+              report = json.loads(args.report.read_text())
+          except (OSError, ValueError):
+              parser.exit(1, 'Playwright JSON report could not be read\n')
+          root = args.output_dir.resolve()
+          for label, test in tests(report):
+              outcome = test.get('status')
+              print(f'{label}: {outcome if outcome in STATUSES else "unknown"}')
+              for index, result in enumerate(test.get('results', []), start=1):
+                  report_attempt(result, root, index)
+          
+          if not report.get('suites') or report.get('errors'):
+              errors = report.get('errors', [])
+              message = ' '.join(str(error.get('message', '')) for error in errors).lower()
+              if any(marker in message for marker in ('enotfound', 'eai_again', 'getaddrinfo')):
+                  print('Setup: DNS lookup failed')
+              elif 'no tests found' in message:
+                  print('Setup: no selected tests')
+              elif 'network parameters' in message or 'network.js' in message:
+                  print('Setup: devnet network parameters unavailable')
+              elif errors:
+                  print('Setup: Playwright reported an error before or outside a test')
+          PYTHON
