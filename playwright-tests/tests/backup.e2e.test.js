@@ -66,7 +66,12 @@ async function restoreAccount(page, backupFilePath, options = {}) {
         await page.fill('#importPassword', backupPassword);
     }
     if (backupLock) {
-        await page.fill('#backupAccountLock', backupLock);
+        if (backupPassword) {
+            await page.click('#importForm button[type="submit"]');
+        }
+        const accountPassword = page.locator('#backupAccountLock');
+        await expect(accountPassword).toBeVisible();
+        await accountPassword.fill(backupLock);
     }
     if (overwrite) {
         await page.check('#overwriteAccountsCheckbox');
