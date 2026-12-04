@@ -36,8 +36,6 @@ jobs:
         working-directory: playwright-tests
     env:
       CI: "true"
-      PLAYWRIGHT_JSON_OUTPUT_FILE: ${{ runner.temp }}/devnet-diagnostics/report.json
-      DIAGNOSTICS_DIR: ${{ runner.temp }}/devnet-diagnostics
     steps:
       - uses: actions/checkout@v4
         with:
@@ -53,6 +51,8 @@ jobs:
           npx playwright install chromium
       - name: Reproduce attachment and call invite flakes on Devnet
         run: |
+          DIAGNOSTICS_DIR="$RUNNER_TEMP/devnet-diagnostics"
+          export PLAYWRIGHT_JSON_OUTPUT_FILE="$DIAGNOSTICS_DIR/report.json"
           mkdir -p "$DIAGNOSTICS_DIR"
           npx playwright test tests/attachments.e2e.test.js tests/videoCall.e2e.test.js \
             --project=chromium \
@@ -62,7 +62,8 @@ jobs:
       - name: Summarize diagnostic results
         if: always()
         run: |
-          python3 - "$PLAYWRIGHT_JSON_OUTPUT_FILE" "$DIAGNOSTICS_DIR/traces" <<'PYTHON'
+          DIAGNOSTICS_DIR="$RUNNER_TEMP/devnet-diagnostics"
+          python3 - "$DIAGNOSTICS_DIR/report.json" "$DIAGNOSTICS_DIR/traces" <<'PYTHON'
           import argparse
           import json
           import re
