@@ -84,6 +84,8 @@ jobs:
               ('active chat readiness', ('#chatmodal.active', '#newchatmodal.active')),
               ('recipient lookup', ('#chatrecipienterror',)),
               ('attachment preview', ('#attachmentpreview',)),
+              ('attachment send failed', ('error toast displayed after sending message', 'failed to send message')),
+              ('user setup failed', ('create and sign in', 'createandsigninuser', 'user creation failed', 'signup')),
               ('attachment download', ('event "download"', "event 'download'")),
               ('invite send feedback', ('invite sent', 'invite not sent')),
               ('test deadline', ('test timeout', 'timed out')),
@@ -96,6 +98,18 @@ jobs:
               'not online. not updating wallet balances': 'skipped balance while offline',
               'failed to update wallet balances:': 'balance refresh failed',
           }
+          REJECTION_LABELS = (
+              ('network node syncing', r'syncing|not yet synced|apoptos'),
+              ('node or network not ready', r'(?:node|network|service).{0,25}(?:not ready|busy|unavailable|overload|not active)|try again later|rate limit'),
+              ('transaction expired or timestamp invalid', r'expir|timestamp|old transaction|too (?:old|new)'),
+              ('transaction already queued or processed', r'duplicate|already (?:processed|queued|exists|received|used|present)|in the queue'),
+              ('insufficient balance or fee', r'insufficient|not enough|transaction fee|balance too low'),
+              ('toll or contact status rejection', r'toll|blocked|connection status'),
+              ('account or recipient missing', r'account.{0,25}(?:missing|not found|does not exist)|recipient.{0,25}(?:missing|not found|does not exist)'),
+              ('invalid transaction or nonce', r'invalid|nonce|signature|malformed|denied'),
+              ('network forwarding failed', r'forward|consensus|no eligible|invoke|node list|failed to inject'),
+          )
+          TRANSACTION_TYPES = {'register', 'message', 'transfer', 'update_toll_required', 'update_toll', 'update_friend_status'}
           STATUSES = {'passed', 'failed', 'timedOut', 'skipped', 'interrupted', 'expected', 'unexpected', 'flaky'}
           
           
@@ -135,6 +149,25 @@ jobs:
                           result = str(status) if type(status) is int and 100 <= status <= 599 else 'no HTTP response'
                           if endpoint == 'inject':
                               outcome = None
+                              reason_label = None
+                              transaction_type = 'unknown'
+                              post_data = request.get('postData', {})
+                              body_text = post_data.get('text')
+                              ref = post_data.get('_file', '')
+                              try:
+                                  if not body_text and isinstance(ref, str):
+                                      file_name = ref.removeprefix('resources/')
+                                      if re.fullmatch(r'[\w.-]{1,128}', file_name):
+                                          body_text = archive.read('resources/' + file_name)
+                                  tx = json.loads(body_text or '{}')
+                                  tx = tx.get('tx', {}) if isinstance(tx, dict) else {}
+                                  if isinstance(tx, str):
+                                      tx = json.loads(tx)
+                                  tx_type = tx.get('type') if isinstance(tx, dict) else None
+                                  if tx_type in TRANSACTION_TYPES:
+                                      transaction_type = tx_type
+                              except (KeyError, TypeError, ValueError):
+                                  pass
                               body = response.get('content', {}).get('_file')
                               if isinstance(body, str):
                                   body = body.removeprefix('resources/')
@@ -143,11 +176,17 @@ jobs:
                                       payload = json.loads(archive.read('resources/' + body))
                                       data = payload.get('result') if isinstance(payload, dict) else None
                                       outcome = data.get('success') if isinstance(data, dict) else None
+                                      if outcome is False:
+                                          reason = str(data.get('reason', '')).lower()
+                                          reason_label = next((label for label, pattern in REJECTION_LABELS if re.search(pattern, reason)), 'unclassified gateway rejection' if reason else 'no reason in response')
                                       if outcome is None and isinstance(payload, dict):
                                           outcome = payload.get('success')
                                   except (KeyError, ValueError):
                                       pass
+                              endpoint += f' ({transaction_type})'
                               result += ', accepted' if outcome is True else ', rejected' if outcome is False else ', acceptance unknown'
+                              if reason_label:
+                                  result += f' [{reason_label}]'
                           network[(endpoint, result)] += 1
               print('    requests: ' + ('; '.join(f'{key} {status} ×{count}' for (key, status), count in sorted(network.items())) or 'none captured'))
               print('    client signals: ' + ('; '.join(f'{key} ×{count}' for key, count in sorted(clues.items())) or 'none captured'))
@@ -162,7 +201,10 @@ jobs:
               if errors:
                   error = errors[0].get('message', '').lower()
                   category = next((label for label, patterns in CATEGORIES if any(p in error for p in patterns)), 'other assertion or operation')
-                  print(f'    first failure: {category}')
+                  stack = str(errors[0].get('stack', ''))
+                  line = re.search(r'(attachments|videoCall)[.]e2e[.]test[.]js:(\d+):\d+', stack)
+                  location = f' at {line[1]}.e2e.test.js:{line[2]}' if line else ''
+                  print(f'    first failure: {category}{location}')
               attachments = [Path(item['path']) for item in result.get('attachments', []) if item.get('name') == 'trace' and item.get('path')]
               candidates = [location.resolve() for file in attachments for location in (root / file, root / file.parent.name / file.name)]
               trace = next((file for file in candidates if file.is_relative_to(root) and file.is_file()), None)
