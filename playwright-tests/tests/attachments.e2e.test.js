@@ -1,6 +1,7 @@
 const { test, expect } = require('../fixtures/newUserFixture');
 const { createAndSignInUser, generateUsername } = require('../helpers/userHelpers');
 const { WALLET_BALANCE_REFRESH_ERROR, newContext } = require('../helpers/toastHelpers');
+const { openNewChat } = require('../helpers/messageHelpers');
 const { AttachmentMenu } = require('../helpers/attachmentMenu');
 const fs = require('fs');
 const path = require('path');
@@ -169,32 +170,21 @@ test.describe('File Attachment Tests', () => {
       const fileName = fileInfo.fileName;
       const testFilePath = fileInfo.filePath;
 
-      // Open New Chat
-      await page.click('#newChatButton');
-      await expect(page.locator('#newChatModal')).toBeVisible();
-      await page.fill('#chatRecipient', recipient);
-      await page.waitForTimeout(3_000);
-      await expect(page.locator('#chatRecipientError')).toHaveText('found', { timeout: 10_000 });
-      const continueBtn = page.locator('#newChatForm button[type="submit"]');
-      await expect(continueBtn).toBeEnabled();
-      await continueBtn.click();
-
-      // Ensure we're in the chat modal
-      await expect(page.locator('#chatModal')).toBeVisible();
+      const chatModal = await openNewChat(page, recipient);
 
       // Set the file input for upload
-      const fileInput = page.locator('#chatFileInput');
+      const fileInput = chatModal.locator('#chatFileInput');
       await fileInput.setInputFiles(testFilePath);
 
       // Verify attachment preview appears
-      await expect(page.locator('#attachmentPreview .attachment-name', { hasText: fileName })).toBeVisible();
+      await expect(chatModal.locator('#attachmentPreview .attachment-name', { hasText: fileName })).toBeVisible();
 
       // Send message with attachment
-      await page.click('#handleSendMessage');
+      await chatModal.locator('#handleSendMessage').click();
       await expectNoAttachmentSendError(page);
 
       // Verify message with attachment was sent
-      const attachment = AttachmentMenu.attachmentRow(page, 'sent', fileName);
+      const attachment = AttachmentMenu.attachmentRow(chatModal, 'sent', fileName);
       await expect(attachment).toBeVisible({ timeout: 15_000 });
       if (testCase.fileKey === 'image') {
         const preview = attachment.getByAltText(`Preview of ${fileName}`, { exact: true });
@@ -212,28 +202,16 @@ test.describe('File Attachment Tests', () => {
     const testFilePath = fileInfo.filePath;
     const messageText = `text still sendable after file-size error ${testRunUniqueId}`;
 
-    // Open New Chat
-    await page.click('#newChatButton');
-    await expect(page.locator('#newChatModal')).toBeVisible();
-    await page.fill('#chatRecipient', recipient);
-    await page.waitForTimeout(3_000);
-    const recipientStatus = await page.locator('#chatRecipientError').textContent().catch(() => '');
-    expect(recipientStatus).toBe('found');
-    const continueBtn = page.locator('#newChatForm button[type="submit"]');
-    await expect(continueBtn).toBeEnabled();
-    await continueBtn.click();
-
-    // Ensure we're in the chat modal
-    await expect(page.locator('#chatModal')).toBeVisible();
-    const messageInput = page.locator('#chatModal .message-input');
-    const sendButton = page.locator('#handleSendMessage');
+    const chatModal = await openNewChat(page, recipient);
+    const messageInput = chatModal.locator('.message-input');
+    const sendButton = chatModal.locator('#handleSendMessage');
 
     // Typing text should keep send enabled
     await messageInput.fill(messageText);
     await expect(sendButton).toBeEnabled();
 
     // Set the file input for upload
-    const fileInput = page.locator('#chatFileInput');
+    const fileInput = chatModal.locator('#chatFileInput');
     await fileInput.setInputFiles(testFilePath);
 
     // Verify error toast appears for file size limit
@@ -241,15 +219,15 @@ test.describe('File Attachment Tests', () => {
       .toBeVisible({ timeout: 10_000 });
 
     // Verify attachment preview does not appear
-    await expect(page.locator('#attachmentPreview')).toHaveAttribute('style', 'display: none;');
+    await expect(chatModal.locator('#attachmentPreview')).toHaveAttribute('style', 'display: none;');
 
     // Send should stay enabled after attachment validation error when text is present
     await expect(sendButton).toBeEnabled();
     await sendButton.click();
 
     // Verify text message still sends successfully
-    const sentTextMessage = page.locator(
-      '#chatModal .messages-list .message.sent .message-content',
+    const sentTextMessage = chatModal.locator(
+      '.messages-list .message.sent .message-content',
       { hasText: messageText }
     );
     await expect(sentTextMessage).toBeVisible({ timeout: 15_000 });
@@ -261,32 +239,20 @@ test.describe('File Attachment Tests', () => {
     const fileName = fileInfo.fileName;
     const testFilePath = fileInfo.filePath;
 
-    // Open New Chat
-    await page.click('#newChatButton');
-    await expect(page.locator('#newChatModal')).toBeVisible();
-    await page.fill('#chatRecipient', recipient);
-    await page.waitForTimeout(3_000);
-    const recipientStatus = await page.locator('#chatRecipientError').textContent().catch(() => '');
-    expect(recipientStatus).toBe('found');
-    const continueBtn = page.locator('#newChatForm button[type="submit"]');
-    await expect(continueBtn).toBeEnabled();
-    await continueBtn.click();
-
-    // Ensure we're in the chat modal
-    await expect(page.locator('#chatModal')).toBeVisible();
+    const chatModal = await openNewChat(page, recipient);
 
     // Set the file input for upload
-    const fileInput = page.locator('#chatFileInput');
+    const fileInput = chatModal.locator('#chatFileInput');
     await fileInput.setInputFiles(testFilePath);
 
     // Verify attachment preview appears
-    await expect(page.locator('#attachmentPreview .attachment-name', { hasText: fileName })).toBeVisible();
+    await expect(chatModal.locator('#attachmentPreview .attachment-name', { hasText: fileName })).toBeVisible();
 
     // Click remove attachment button
-    await page.click('.remove-attachment');
+    await chatModal.locator('.remove-attachment').click();
 
     // Verify attachment preview is hidden
-    await expect(page.locator('#attachmentPreview')).toHaveAttribute('style', 'display: none;');
+    await expect(chatModal.locator('#attachmentPreview')).toHaveAttribute('style', 'display: none;');
   });
 
   test('should download own attachments', async ({ page, context, username }) => {
@@ -295,29 +261,18 @@ test.describe('File Attachment Tests', () => {
     const fileName = fileInfo.fileName;
     const testFilePath = fileInfo.filePath;
 
-    // Open New Chat
-    await page.click('#newChatButton');
-    await expect(page.locator('#newChatModal')).toBeVisible();
-    await page.fill('#chatRecipient', recipient);
-    await page.waitForTimeout(3_000);
-    await expect(page.locator('#chatRecipientError')).toHaveText('found', { timeout: 10_000 });
-    const continueBtn = page.locator('#newChatForm button[type="submit"]');
-    await expect(continueBtn).toBeEnabled();
-    await continueBtn.click();
-
-    // Ensure we're in the chat modal
-    await expect(page.locator('#chatModal')).toBeVisible();
+    const chatModal = await openNewChat(page, recipient);
 
     // Set the file input for upload
-    const fileInput = page.locator('#chatFileInput');
+    const fileInput = chatModal.locator('#chatFileInput');
     await fileInput.setInputFiles(testFilePath);
 
     // Send message with attachment
-    await page.click('#handleSendMessage');
+    await chatModal.locator('#handleSendMessage').click();
     await expectNoAttachmentSendError(page);
 
     // Verify message with attachment was sent
-    const attachment = AttachmentMenu.attachmentRow(page, 'sent', fileName);
+    const attachment = AttachmentMenu.attachmentRow(chatModal, 'sent', fileName);
     await expect(attachment).toBeVisible({ timeout: 15_000 });
 
     const saveOption = await AttachmentMenu.open(attachment, 'save');
@@ -362,31 +317,21 @@ test.describe('File Attachment Tests', () => {
     const testMessage = 'Message with attachment for verification';
 
     // Send a message with attachment from sender
-    await page.click('#newChatButton');
-    await expect(page.locator('#newChatModal')).toBeVisible();
-    await page.fill('#chatRecipient', recipient);
-    await page.waitForTimeout(3_000);
-    const recipientStatus = await page.locator('#chatRecipientError').textContent().catch(() => '');
-    expect(recipientStatus).toBe('found');
-    const continueBtn = page.locator('#newChatForm button[type="submit"]');
-    await expect(continueBtn).toBeEnabled();
-    await continueBtn.click();
-
-    await expect(page.locator('#chatModal')).toBeVisible();
+    const chatModal = await openNewChat(page, recipient);
 
     // Set the file input for upload
-    const fileInput = page.locator('#chatFileInput');
+    const fileInput = chatModal.locator('#chatFileInput');
     await fileInput.setInputFiles(testFilePath);
 
     // Add text to message
-    await page.fill('.message-input', testMessage);
+    await chatModal.locator('.message-input').fill(testMessage);
 
     // Send message with attachment
-    await page.click('#handleSendMessage');
+    await chatModal.locator('#handleSendMessage').click();
     await expectNoAttachmentSendError(page);
 
     // Verify message was sent
-    await expect(AttachmentMenu.attachmentRow(page, 'sent', fileName)).toBeVisible({ timeout: 15_000 });
+    await expect(AttachmentMenu.attachmentRow(chatModal, 'sent', fileName)).toBeVisible({ timeout: 15_000 });
 
     // Reuse the recipient context that was created in beforeAll
     const recipientPage = await testRecipient.context.newPage();
@@ -403,11 +348,12 @@ test.describe('File Attachment Tests', () => {
 
       // Open the chat
       await chatItem.click();
-      await expect(recipientPage.locator('#chatModal')).toBeVisible();
+      const recipientChat = recipientPage.locator('#chatModal.active');
+      await expect(recipientChat).toBeVisible({ timeout: 15_000 });
 
       // Verify recipient received both the message text and attachment
-      await expect(recipientPage.locator('.message.received .message-content', { hasText: testMessage })).toBeVisible({ timeout: 15000 });
-      const attachment = AttachmentMenu.attachmentRow(recipientPage, 'received', fileName);
+      await expect(recipientChat.locator('.message.received .message-content', { hasText: testMessage })).toBeVisible({ timeout: 15000 });
+      const attachment = AttachmentMenu.attachmentRow(recipientChat, 'received', fileName);
       await expect(attachment).toBeVisible({ timeout: 15_000 });
 
       const saveOption = await AttachmentMenu.open(attachment, 'save');
@@ -472,43 +418,32 @@ test.describe('File Attachment Tests', () => {
     }
         
     // STEP 1: SENDER SENDS MULTIPLE ATTACHMENTS
-    // Open New Chat
-    await page.click('#newChatButton');
-    await expect(page.locator('#newChatModal')).toBeVisible();
-    await page.fill('#chatRecipient', recipient);
-    await page.waitForTimeout(3_000);
-    await expect(page.locator('#chatRecipientError')).toHaveText('found', { timeout: 10_000 });
-    const continueBtn = page.locator('#newChatForm button[type="submit"]');
-    await expect(continueBtn).toBeEnabled();
-    await continueBtn.click();
-    
-    // Ensure we're in the chat modal
-    await expect(page.locator('#chatModal')).toBeVisible();
+    const chatModal = await openNewChat(page, recipient);
     
     // Add all files one by one
     for (let i = 0; i < attachments.length; i++) {
       const attachment = attachments[i];
       
       // Set the file input for upload
-      const fileInput = page.locator('#chatFileInput');
+      const fileInput = chatModal.locator('#chatFileInput');
       await fileInput.setInputFiles(attachment.filePath);
       
       // Verify attachment preview appears for each file
-      await expect(page.locator('#attachmentPreview .attachment-name', { hasText: attachment.fileName })).toBeVisible();
+      await expect(chatModal.locator('#attachmentPreview .attachment-name', { hasText: attachment.fileName })).toBeVisible();
       
       // Add text to message if it's the last attachment
       if (i === attachments.length - 1) {
-        await page.fill('.message-input', testMessage);
+        await chatModal.locator('.message-input').fill(testMessage);
       }
     }
     
     // Send message with all attachments
-    await page.click('#handleSendMessage');
+    await chatModal.locator('#handleSendMessage').click();
     await expectNoAttachmentSendError(page);
     
     // Verify messages with attachments were sent
     for (const attachment of attachments) {
-      const attachmentRow = AttachmentMenu.attachmentRow(page, 'sent', attachment.fileName);
+      const attachmentRow = AttachmentMenu.attachmentRow(chatModal, 'sent', attachment.fileName);
       await expect(attachmentRow).toBeVisible({ timeout: 15_000 });
     }
     
@@ -527,15 +462,16 @@ test.describe('File Attachment Tests', () => {
       
       // Open the chat
       await chatItem.click();
-      await expect(recipientPage.locator('#chatModal')).toBeVisible();
+      const recipientChat = recipientPage.locator('#chatModal.active');
+      await expect(recipientChat).toBeVisible({ timeout: 15_000 });
       
       // Verify recipient received the message text
-      await expect(recipientPage.locator('.message.received .message-content', { hasText: testMessage })).toBeVisible({ timeout: 15000 });
+      await expect(recipientChat.locator('.message.received .message-content', { hasText: testMessage })).toBeVisible({ timeout: 15000 });
       
       // Verify and download each attachment
       for (const attachment of attachments) {        
         // Verify the attachment link is visible
-        const attachmentRow = AttachmentMenu.attachmentRow(recipientPage, 'received', attachment.fileName);
+        const attachmentRow = AttachmentMenu.attachmentRow(recipientChat, 'received', attachment.fileName);
         await expect(attachmentRow).toBeVisible({ timeout: 15_000 });
         
         const saveOption = await AttachmentMenu.open(attachmentRow, 'save');
@@ -587,35 +523,19 @@ test.describe('File Attachment Tests', () => {
 
     // Sender adds third user as a contact
     await page.bringToFront();
-    await page.click('#newChatButton');
-    await expect(page.locator('#newChatModal')).toBeVisible();
-    await page.fill('#chatRecipient', thirdUsername);
-    await page.waitForTimeout(3_000);
-    await expect(page.locator('#chatRecipientError')).toHaveText('found', { timeout: 10_000 });
-    const continueBtn = page.locator('#newChatForm button[type="submit"]');
-    await expect(continueBtn).toBeEnabled();
-    await continueBtn.click();
-    await expect(page.locator('#chatModal')).toBeVisible();
-    await page.click('#closeChatModal');
+    const contactChat = await openNewChat(page, thirdUsername);
+    await contactChat.locator('#closeChatModal').click();
 
     // Send attachment to recipient
-    await page.click('#newChatButton');
-    await expect(page.locator('#newChatModal')).toBeVisible();
-    await page.fill('#chatRecipient', recipient);
-    await page.waitForTimeout(3_000);
-    await expect(page.locator('#chatRecipientError')).toHaveText('found', { timeout: 10_000 });
-    const continueBtn2 = page.locator('#newChatForm button[type="submit"]');
-    await expect(continueBtn2).toBeEnabled();
-    await continueBtn2.click();
-    await expect(page.locator('#chatModal')).toBeVisible();
+    const chatModal = await openNewChat(page, recipient);
 
     // Upload and send attachment
-    const fileInput = page.locator('#chatFileInput');
+    const fileInput = chatModal.locator('#chatFileInput');
     await fileInput.setInputFiles(testFilePath);
-    await page.click('#handleSendMessage');
+    await chatModal.locator('#handleSendMessage').click();
 
     // Verify attachment was sent
-    const attachment = AttachmentMenu.attachmentRow(page, 'sent', fileName);
+    const attachment = AttachmentMenu.attachmentRow(chatModal, 'sent', fileName);
     await expect(attachment).toBeVisible({ timeout: 15_000 });
 
     const shareOption = await AttachmentMenu.open(attachment, 'share');
@@ -661,8 +581,9 @@ test.describe('File Attachment Tests', () => {
     await chatItem.click();
 
     // Verify attachment is visible in chat
-    await expect(thirdUserPage.locator('#chatModal')).toBeVisible();
-    const receivedAttachment = AttachmentMenu.attachmentRow(thirdUserPage, 'received', fileName);
+    const thirdUserChat = thirdUserPage.locator('#chatModal.active');
+    await expect(thirdUserChat).toBeVisible({ timeout: 15_000 });
+    const receivedAttachment = AttachmentMenu.attachmentRow(thirdUserChat, 'received', fileName);
     await expect(receivedAttachment).toBeVisible({ timeout: 10_000 });
 
     // Test download on third user's side
